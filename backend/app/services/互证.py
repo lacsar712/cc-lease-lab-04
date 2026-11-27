@@ -33,6 +33,26 @@ def 跑一次() -> dict:
         ).fetchall()
         if 待生效过期:
             差异.append("待生效但已过期: " + ",".join(r["租约号"] for r in 待生效过期))
+        # 三轨联查：回收匣状态与租约状态必须同口径，半回收影子一律标红。
+        # 待回收+生效、已作废+生效、已回收+已回收均为正常态，不报差异。
+        半回收 = conn.execute(
+            """SELECT r.回收号, r.租约号, r.状态 AS 匣状态, l.状态 AS 约状态
+               FROM 回收匣 r JOIN 租约 l ON l.租约号=r.租约号
+               WHERE (r.状态='已回收' AND l.状态!='已回收')
+                  OR (r.状态!='已回收' AND l.状态='已回收')"""
+        ).fetchall()
+        for r in 半回收:
+            差异.append(
+                "半回收影子: 回收单" + r["回收号"] + " 租约" + r["租约号"]
+                + " 匣=" + r["匣状态"] + " 约=" + r["约状态"]
+            )
+        已回收缺匣 = conn.execute(
+            """SELECT l.租约号 FROM 租约 l
+               WHERE l.状态='已回收' AND NOT EXISTS(
+                 SELECT 1 FROM 回收匣 r WHERE r.租约号=l.租约号 AND r.状态='已回收')"""
+        ).fetchall()
+        for r in 已回收缺匣:
+            差异.append("已回收租约缺少已回收匣记录: " + r["租约号"])
         对齐 = len(差异) == 0
         结论 = "租账互证通过" if 对齐 else "租账互证发现差异"
         摘要 = "；".join(差异) if 差异 else "资源池占用与租约台账一致"

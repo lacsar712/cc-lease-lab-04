@@ -86,26 +86,43 @@ def 激活(租约号: str) -> dict:
         conn.close()
 
 
-def 标记回收(租约号: str) -> dict:
+def _标记回收同事务(conn, 租约号: str) -> tuple[dict, tuple[str, int] | None]:
+    """在既有连接/事务内标记回收并释占，返回(租约行, (池键,释占后已占)|None)。
+
+    租约已是回收态时不重复释占，返回 None 作为释占指纹。
+    """
     租约号 = 校验.租约号(租约号)
-    conn = 连接()
+    row = conn.execute("SELECT * FROM 租约 WHERE 租约号=?", (租约号,)).fetchone()
+    if not row:
+        raise ValueError("无此租约")
+    if row["状态"] == "已回收":
+        return dict(row), None
+    池键 = row["池键"]
+    新行 = dict(row)
+    新行["状态"] = "已回收"
+    新行["更新时"] = 校验.此刻()
+    conn.execute(
+        "UPDATE 租约 SET 状态='已回收', 更新时=? WHERE 租约号=?",
+        (新行["更新时"], 租约号),
+    )
+    释占后 = 资源.释占一格(conn, 池键)
+    _留痕(conn, "租约已回收", 租约号, 池键)
+    return 新行, (池键, 释占后)
+
+
+def 标记回收(租约号: str, conn=None) -> dict:
+    租约号 = 校验.租约号(租约号)
+    自有连接 = conn is None
+    if 自有连接:
+        conn = 连接()
     try:
-        row = conn.execute("SELECT * FROM 租约 WHERE 租约号=?", (租约号,)).fetchone()
-        if not row:
-            raise ValueError("无此租约")
-        if row["状态"] == "已回收":
-            return dict(row)
-        池键 = row["池键"]
-        conn.execute(
-            "UPDATE 租约 SET 状态='已回收', 更新时=? WHERE 租约号=?",
-            (校验.此刻(), 租约号),
-        )
-        资源.释放一格(池键)
-        _留痕(conn, "租约已回收", 租约号, 池键)
-        conn.commit()
-        return 说明.租约一条(租约号)
+        out, _ = _标记回收同事务(conn, 租约号)
+        if 自有连接:
+            conn.commit()
+        return out
     finally:
-        conn.close()
+        if 自有连接:
+            conn.close()
 
 
 def 扫描逾期() -> list:
@@ -126,13 +143,14 @@ def 扫描逾期() -> list:
                 continue
             from app.services import 回收
 
+            # 扫描只负责入匣，不得提前标记回收或释占；
+            # 回收与释占只能在操作员确认回收的同一事务里一次做成。
             item = 回收.入匣(
                 {
                     "租约号": row["租约号"],
                     "原因": "到期未续",
                 }
             )
-            标记回收(row["租约号"])
             out.append(item)
         return out
     finally:

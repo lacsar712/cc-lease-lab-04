@@ -106,17 +106,26 @@ def 预占一格(池键: str) -> None:
         conn.close()
 
 
+def 释占一格(conn, 池键: str) -> int:
+    """同事务释占：在调用方连接/事务内把池占用减一，返回释占后已占。
+
+    不自行提交，与回收匣翻转、租约标记共用同一事务，杜绝半回收。
+    """
+    row = conn.execute("SELECT 已占 FROM 资源池 WHERE 池键=?", (池键,)).fetchone()
+    if not row:
+        raise ValueError("无此资源池")
+    已占 = max(0, int(row["已占"]) - 1)
+    conn.execute(
+        "UPDATE 资源池 SET 已占=?, 更新时=? WHERE 池键=?",
+        (已占, 校验.此刻(), 池键),
+    )
+    return 已占
+
+
 def 释放一格(池键: str) -> None:
     conn = 连接()
     try:
-        row = conn.execute("SELECT 已占 FROM 资源池 WHERE 池键=?", (池键,)).fetchone()
-        if not row:
-            return
-        已占 = max(0, int(row["已占"]) - 1)
-        conn.execute(
-            "UPDATE 资源池 SET 已占=?, 更新时=? WHERE 池键=?",
-            (已占, 校验.此刻(), 池键),
-        )
+        释占一格(conn, 池键)
         conn.commit()
     finally:
         conn.close()
